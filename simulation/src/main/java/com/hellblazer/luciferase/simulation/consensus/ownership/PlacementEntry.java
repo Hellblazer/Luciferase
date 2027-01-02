@@ -14,7 +14,7 @@ import java.util.UUID;
  *
  * @param bubble the bubble's identifier
  * @param cell   the partition cell of the bubble
- * @param node   the hosting node
+ * @param node   the hosting node; of a region that is stopped ({@link Hosting#isStopped}), which has no host, the last one
  */
 public record PlacementEntry(UUID bubble, TetreeKey<?> cell, Digest node) {
 

@@ -7,6 +7,8 @@ Distributed animation framework for 3D spatial systems with causal consistency. 
 
 Counts as of 2026-12-16, from the tree: 321 main Java files in 36 package directories under `src/main/java`; 454 test Java files under `src/test/java`; 6 files under `src/integration-test`.
 
+For the event-driven design, see [Distributed simulation architecture](doc/DISTRIBUTED_SIMULATION_ARCHITECTURE.md). It follows one animal across a region boundary and through recovery, and distinguishes the running paths from the planned integration.
+
 ## Features
 
 ### Simulation Bubbles

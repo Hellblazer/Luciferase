@@ -82,12 +82,16 @@ public final class Backups {
 
     /** The members that keep the node's backups: two others of the view, by rendezvous hashing; fewer if there are not two. */
     static List<Digest> keepers(Digest node, Collection<Digest> view) {
+        return ranked(node, view).stream().limit(KEEPERS).toList();
+    }
+
+    /** The other members of the view in the order of their claim to keep the node's backups, by rendezvous hashing. */
+    static List<Digest> ranked(Digest node, Collection<Digest> view) {
         return view.stream()
                    .filter(m -> !m.equals(node))
                    .sorted(Comparator.<Digest>comparingLong(m -> RendezvousOwnershipFunction.weight(node, m))
                                      .thenComparing(OwnershipMap.NODE_ORDER)
                                      .reversed())
-                   .limit(KEEPERS)
                    .toList();
     }
 

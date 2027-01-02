@@ -26,6 +26,7 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.CreatedEntities;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.HandoverState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.HandoverStates;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Handovers;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Lease;
 import com.hellblazer.luciferase.simulation.consensus.ownership.LeaseTimes;
 import com.hellblazer.luciferase.simulation.consensus.ownership.NodeMessage;
@@ -49,6 +50,8 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.SaveTimes;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SavedWorld;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SilenceWatch;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SubmitRule;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Reports;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Summaries;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Takeover;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Takeovers;
 import org.slf4j.Logger;
@@ -767,6 +770,10 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
                 case BackupAsk ask -> answers.addAll(backups.asked(from, ask, maps));
                 case BackupAnswer answer -> backups.answered(from, answer);
                 case HandoverState state -> throw new IllegalStateException("no letter: " + state);
+                // of a direct world, whose messages this node refuses for their format before they are letters
+                case Handovers it -> throw new IllegalStateException("no letter: " + it);
+                case Summaries it -> throw new IllegalStateException("no letter: " + it);
+                case Reports it -> throw new IllegalStateException("no letter: " + it);
             }
         }
         return answers;

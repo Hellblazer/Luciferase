@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -16,7 +17,11 @@ import javax.vecmath.Vector3f;
 import java.util.HashMap;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The wire form of {@code ownership.proto}. The same values give the same bytes: no message holds a protobuf map, and
@@ -107,15 +112,26 @@ public final class OwnershipCodec {
         return batch;
     }
 
-    /** The bytes of what one node sends another beside the log. */
+    /** The bytes of what one node sends another beside the log, in a world whose entities go through it. */
     public static byte[] encodeMessage(NodeMessage message) {
-        var record = NodeMessageRecord.newBuilder().setFormat(Batch.FORMAT);
+        requireLogged(message);
+        return message(NodeMessageRecord.newBuilder().setFormat(Batch.FORMAT), message).toByteArray();
+    }
+
+    /** The same in a direct world: of its format, and naming the world. */
+    public static byte[] encodeMessage(NodeMessage message, UUID world) {
+        return message(NodeMessageRecord.newBuilder().setFormat(Batch.DIRECT_FORMAT).setWorld(world(world)), message)
+        .toByteArray();
+    }
+
+    private static NodeMessageRecord message(NodeMessageRecord.Builder record, NodeMessage message) {
         switch (message) {
             case HandoverState state -> record.setState(handover(state));
             case Backup backup -> record.setBackup(backup(backup));
             case BackupKept kept -> record.setKept(BackupKeptRecord.newBuilder()
                                                                    .setRun(kept.run())
-                                                                   .setName(backup(kept.name())));
+                                                                   .setName(backup(kept.name()))
+                                                                   .setKeeperRun(kept.keeperRun()));
             case BackupAsk ask -> {
                 var asked = BackupAskRecord.newBuilder().setNode(digest(ask.node())).setRun(ask.run());
                 if (ask.name() != null) {
@@ -125,7 +141,10 @@ public final class OwnershipCodec {
             }
             case BackupAnswer answer -> {
                 var ask = answer.ask();
-                var answered = BackupAnswerRecord.newBuilder().setNode(digest(ask.node())).setRun(ask.run());
+                var answered = BackupAnswerRecord.newBuilder()
+                                                 .setNode(digest(ask.node()))
+                                                 .setRun(ask.run())
+                                                 .setKeeperRun(answer.keeperRun());
                 if (ask.name() != null) {
                     answered.setName(backup(ask.name()));
                 }
@@ -137,6 +156,23 @@ public final class OwnershipCodec {
             case RegionGiven given -> record.setGiven(RegionGivenRecord.newBuilder()
                                                                        .setRun(given.run())
                                                                        .setState(region(given.state())));
+            case Handovers handovers -> {
+                var sent = HandoversRecord.newBuilder();
+                handovers.handovers().forEach(h -> sent.addHandovers(handover(h)));
+                record.setHandovers(sent);
+            }
+            case Summaries summaries -> {
+                var sent = SummariesRecord.newBuilder();
+                summaries.summaries().forEach(x -> sent.addSummaries(summary(x)));
+                summaries.remembered().forEach(r -> sent.addRemembered(bubble(r)));
+                sent.setSaysNothingOfRemembered(!summaries.saysRemembered());
+                record.setSummaries(sent);
+            }
+            case Reports reports -> {
+                var sent = ReportsRecord.newBuilder();
+                reports.reports().forEach(r -> sent.addReports(report(r)));
+                record.setReports(sent);
+            }
             case RegionAsk ask -> {
                 var asked = RegionAskRecord.newBuilder().setTarget(digest(ask.target()));
                 ask.regions()
@@ -146,7 +182,7 @@ public final class OwnershipCodec {
                 record.setGive(asked);
             }
         }
-        return record.build().toByteArray();
+        return record.build();
     }
 
     /**
@@ -154,27 +190,79 @@ public final class OwnershipCodec {
      * @throws IllegalArgumentException    the bytes are not a message between nodes
      */
     public static NodeMessage decodeMessage(byte[] bytes) {
-        NodeMessageRecord record;
-        try {
-            record = NodeMessageRecord.parseFrom(bytes);
-        } catch (InvalidProtocolBufferException e) {
-            throw new IllegalArgumentException("not a message between nodes", e);
-        }
+        var record = messageRecord(bytes);
         if (record.getFormat() != Batch.FORMAT) {
             throw new UnknownBatchFormatException(record.getFormat());
         }
+        var message = message(record);
+        requireLogged(message);
+        return message;
+    }
+
+    /** What only a direct world has is of no world whose entities go through the log. */
+    private static void requireLogged(NodeMessage message) {
+        var direct = switch (message) {
+            case Handovers it -> true;
+            case Summaries it -> true;
+            case Reports it -> true;
+            case Backup backup -> hasHandovers(backup);
+            case BackupAnswer answer -> answer.backup() != null && hasHandovers(answer.backup());
+            case RegionGiven given -> !given.state().handovers().isEmpty();
+            case HandoverState it -> false;
+            case BackupKept it -> false;
+            case BackupAsk it -> false;
+            case RegionAsk it -> false;
+        };
+        require(!direct, "a message of a direct world in one whose entities go through the log");
+    }
+
+    private static boolean hasHandovers(Backup backup) {
+        return Stream.concat(backup.regions().stream(), backup.given().stream())
+                     .anyMatch(r -> !r.handovers().isEmpty());
+    }
+
+    /**
+     * A message of the direct world of that name.
+     *
+     * @throws UnknownBatchFormatException the message is not of the format of a direct world
+     * @throws IllegalArgumentException    the bytes are not a message between nodes, or one of another world
+     */
+    public static NodeMessage decodeMessage(byte[] bytes, UUID world) {
+        var record = messageRecord(bytes);
+        if (record.getFormat() != Batch.DIRECT_FORMAT) {
+            throw new UnknownBatchFormatException(record.getFormat(), Batch.DIRECT_FORMAT);
+        }
+        require(record.hasWorld() && world(record.getWorld()).equals(world), "a message of another world");
+        var message = message(record);
+        require(!(message instanceof BackupKept kept && kept.keeperRun() == 0) && !(
+                message instanceof BackupAnswer answer && answer.keeperRun() == 0),
+                "an answer of a direct world without the run of its sender");
+        return message;
+    }
+
+    private static NodeMessageRecord messageRecord(byte[] bytes) {
+        try {
+            return NodeMessageRecord.parseFrom(bytes);
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalArgumentException("not a message between nodes", e);
+        }
+    }
+
+    private static NodeMessage message(NodeMessageRecord record) {
         return switch (record.getMessageCase()) {
             case STATE -> handover(record.getState());
             case BACKUP -> backup(record.getBackup());
             case KEPT -> new BackupKept(record.getKept().getRun(), name(record.getKept().hasName(),
-                                                                       record.getKept().getName()));
+                                                                       record.getKept().getName()),
+                                        record.getKept().getKeeperRun());
             case ASK -> new BackupAsk(digest(record.getAsk().getNode()), record.getAsk().getRun(),
                                       name(record.getAsk().hasName(), record.getAsk().getName()));
             case ANSWER -> {
                 var answer = record.getAnswer();
                 yield new BackupAnswer(new BackupAsk(digest(answer.getNode()), answer.getRun(),
                                                      name(answer.hasName(), answer.getName())),
-                                       answer.hasBackup() ? backup(answer.getBackup()) : null);
+                                       answer.hasBackup() ? backup(answer.getBackup()) : null,
+                                       answer.getKeeperRun());
             }
             case GIVEN -> new RegionGiven(record.getGiven().getRun(), region(record.getGiven().getState()));
             case GIVE -> new RegionAsk(digest(record.getGive().getTarget()),
@@ -183,6 +271,17 @@ public final class OwnershipCodec {
                                              .stream()
                                              .map(r -> new RegionMove.Given(bubble(r.getRegion()), r.getEpoch()))
                                              .toList());
+            case HANDOVERS -> new Handovers(record.getHandovers()
+                                                  .getHandoversList()
+                                                  .stream()
+                                                  .map(OwnershipCodec::handover)
+                                                  .toList());
+            case REPORTS -> new Reports(record.getReports()
+                                         .getReportsList()
+                                         .stream()
+                                         .map(OwnershipCodec::report)
+                                         .toList());
+            case SUMMARIES -> summaries(record.getSummaries());
             case MESSAGE_NOT_SET -> throw new IllegalArgumentException("an empty message");
         };
     }
@@ -225,6 +324,105 @@ public final class OwnershipCodec {
                           record.getStatesList().stream().map(OwnershipCodec::handover).toList(), bases);
     }
 
+    private static ArrivedRecord arrived(Report.Arrived arrived) {
+        var record = ArrivedRecord.newBuilder()
+                                  .setCrossing(crossing(arrived.crossing()))
+                                  .setConfirmed(arrived.confirmed())
+                                  .setDead(arrived.dead());
+        if (arrived.state() != null) {
+            record.setState(state(arrived.state()));
+        }
+        return record.build();
+    }
+
+    private static Report.Arrived arrived(ArrivedRecord record) {
+        require(record.hasCrossing(), "an arrival without its crossing");
+        return new Report.Arrived(crossing(record.getCrossing()), record.getConfirmed(),
+                                  record.hasState() ? state(record.getState()) : null, record.getDead());
+    }
+
+    private static ReportRecord report(Report report) {
+        var record = ReportRecord.newBuilder()
+                                 .setFrom(bubble(report.from()))
+                                 .setRun(report.run())
+                                 .setFromEpoch(report.fromEpoch())
+                                 .setTo(bubble(report.to()))
+                                 .setEpoch(report.epoch())
+                                 .setPart(report.part())
+                                 .setParts(report.parts());
+        report.arrivals().forEach(a -> record.addArrivals(arrived(a)));
+        report.accepted().forEach(c -> record.addAccepted(crossing(c)));
+        return record.build();
+    }
+
+    private static Report report(ReportRecord record) {
+        require(record.hasFrom() && record.hasTo(), "a report with a part missing");
+        var accepted = record.getAcceptedList()
+                             .stream()
+                             .map(OwnershipCodec::crossing)
+                             .collect(Collectors.toCollection(TreeSet::new));
+        require(accepted.size() == record.getAcceptedCount(), "a crossing that a report lists twice");
+        return new Report(bubble(record.getFrom()), record.getRun(), record.getFromEpoch(), bubble(record.getTo()),
+                          record.getEpoch(), record.getPart(), record.getParts(),
+                          record.getArrivalsList().stream().map(OwnershipCodec::arrived).toList(), accepted);
+    }
+
+    /** What an arrival takes of a report. */
+    static int sizeOf(Report.Arrived arrived) {
+        return CodedOutputStream.computeMessageSize(ReportRecord.ARRIVALS_FIELD_NUMBER, arrived(arrived));
+    }
+
+    /** What a crossing takes of a report's list of what is accepted. */
+    static int sizeOfAccepted(Crossing crossing) {
+        return CodedOutputStream.computeMessageSize(ReportRecord.ACCEPTED_FIELD_NUMBER, crossing(crossing));
+    }
+
+    /** What a handover takes of a message. */
+    static int sizeOf(Handover handover) {
+        return CodedOutputStream.computeMessageSize(HandoversRecord.HANDOVERS_FIELD_NUMBER, handover(handover));
+    }
+
+    /** What a summary takes of a message. */
+    static int sizeOf(Summary summary) {
+        return CodedOutputStream.computeMessageSize(SummariesRecord.SUMMARIES_FIELD_NUMBER, summary(summary));
+    }
+
+    /** What a report, or a part of one, takes of a message. */
+    static int sizeOf(Report report) {
+        return CodedOutputStream.computeMessageSize(ReportsRecord.REPORTS_FIELD_NUMBER, report(report));
+    }
+
+    /** The bytes of a message of a direct world; the world's own take the same whatever it is. */
+    static int sizeOfMessage(NodeMessage message) {
+        var record = NodeMessageRecord.newBuilder()
+                                      .setFormat(Batch.DIRECT_FORMAT)
+                                      .setWorld(world(new UUID(-1, -1)));
+        return message(record, message).getSerializedSize();
+    }
+
+    /** What an entry that is owed takes of a backup. */
+    static int sizeOf(Crossing crossing, HandoverRecords.Owed owed) {
+        return owed(crossing, owed).getSerializedSize();
+    }
+
+    /** The bytes that a message with this backup has at least: the backup's own. */
+    static int sizeOf(Backup backup) {
+        return backup(backup).getSerializedSize();
+    }
+
+    /**
+     * The bytes of the longest message that carries the backup between the nodes of a direct world: a keeper's answer to
+     * a takeover, which names the backup asked for beside it. A backup that is sent to keepers has to fit in this one.
+     */
+    static int sizeOfAnswer(Backup backup) {
+        var ask = new BackupAsk(backup.node(), backup.run(), backup.name());
+        // The world and the keeper's run are fixed fields, whose length does not depend on their value unless it is 0.
+        var record = NodeMessageRecord.newBuilder()
+                                      .setFormat(Batch.DIRECT_FORMAT)
+                                      .setWorld(world(new UUID(-1, -1)));
+        return message(record, new BackupAnswer(ask, backup, -1)).getSerializedSize();
+    }
+
     static WorldId world(UUID world) {
         return WorldId.newBuilder()
                       .setMost(world.getMostSignificantBits())
@@ -261,6 +459,9 @@ public final class OwnershipCodec {
                                                              .setVersion(e.version())
                                                              .setState(state(e.state()))
                                                              .setRemoving(e.removing())));
+        if (!region.handovers().isEmpty()) {
+            record.setHandovers(handovers(region.handovers()));
+        }
         return record.build();
     }
 
@@ -270,7 +471,162 @@ public final class OwnershipCodec {
                                      .stream()
                                      .map(e -> new RegionState.Resident(e.getEntityId(), e.getVersion(),
                                                                         state(e.getState()), e.getRemoving()))
-                                     .toList());
+                                     .toList(),
+                               record.hasHandovers() ? handovers(record.getHandovers()) : HandoverRecords.NONE);
+    }
+
+    private static HandoverRecordsRecord handovers(HandoverRecords records) {
+        var record = HandoverRecordsRecord.newBuilder();
+        records.owed().forEach((crossing, owed) -> record.addOwed(owed(crossing, owed)));
+        records.accepted()
+               .forEach((crossing, accepted) -> record.addAccepted(AcceptedRecord.newBuilder()
+                                                                                 .setCrossing(crossing(crossing))
+                                                                                 .setFrom(bubble(accepted.from()))
+                                                                                 .setEpoch(accepted.epoch())
+                                                                                 .setSlot(accepted.slot())));
+        records.got()
+               .forEach((from, slots) -> record.addGot(GotRecord.newBuilder()
+                                                                .setFrom(bubble(from))
+                                                                .setSlots(slots(slots))));
+        records.given()
+               .forEach((to, count) -> record.addGiven(GivenRecord.newBuilder().setTo(bubble(to)).setCount(count)));
+        records.died().forEach(record::addDied);
+        return record.build();
+    }
+
+    private static HandoverRecords handovers(HandoverRecordsRecord record) {
+        var owed = new TreeMap<Crossing, HandoverRecords.Owed>();
+        for (var it : record.getOwedList()) {
+            require(it.hasCrossing() && it.hasTo(), "an owed entry with a part missing");
+            var entry = new HandoverRecords.Owed(bubble(it.getTo()), it.getSlot(),
+                                                 it.hasState() ? state(it.getState()) : null, it.getDead());
+            require(owed.put(crossing(it.getCrossing()), entry) == null, "a crossing owed twice");
+        }
+        var accepted = new TreeMap<Crossing, HandoverRecords.Accepted>();
+        for (var it : record.getAcceptedList()) {
+            require(it.hasCrossing() && it.hasFrom(), "an arrival with a part missing");
+            var entry = new HandoverRecords.Accepted(bubble(it.getFrom()), it.getEpoch(), it.getSlot());
+            require(accepted.put(crossing(it.getCrossing()), entry) == null, "a crossing accepted twice");
+        }
+        var got = new TreeMap<UUID, Slots>();
+        for (var it : record.getGotList()) {
+            require(it.hasFrom() && it.hasSlots(), "slots with a part missing");
+            require(got.put(bubble(it.getFrom()), slots(it.getSlots())) == null, "two streams from one region");
+        }
+        var given = new TreeMap<UUID, Long>();
+        for (var it : record.getGivenList()) {
+            require(it.hasTo(), "slots given to no region");
+            require(given.put(bubble(it.getTo()), it.getCount()) == null, "two streams to one region");
+        }
+        var died = new TreeSet<String>(record.getDiedList());
+        require(died.size() == record.getDiedCount(), "a death twice");
+        return new HandoverRecords(owed, accepted, got, given, died);
+    }
+
+    private static CrossingRecord crossing(Crossing crossing) {
+        return CrossingRecord.newBuilder().setEntityId(crossing.entityId()).setNumber(crossing.number()).build();
+    }
+
+    private static Crossing crossing(CrossingRecord record) {
+        return new Crossing(record.getEntityId(), record.getNumber());
+    }
+
+    private static OwedRecord owed(Crossing crossing, HandoverRecords.Owed owed) {
+        var record = OwedRecord.newBuilder()
+                               .setCrossing(crossing(crossing))
+                               .setTo(bubble(owed.to()))
+                               .setSlot(owed.slot())
+                               .setDead(owed.dead());
+        if (owed.state() != null) {
+            record.setState(state(owed.state()));
+        }
+        return record.build();
+    }
+
+    private static SlotsRecord slots(Slots slots) {
+        var record = SlotsRecord.newBuilder().setEpoch(slots.epoch()).setUpTo(slots.upTo());
+        slots.beyond()
+             .forEach((first, last) -> record.addBeyond(SlotRunRecord.newBuilder().setFirst(first).setLast(last)));
+        return record.build();
+    }
+
+    private static Slots slots(SlotsRecord record) {
+        var beyond = new TreeMap<Long, Long>();
+        for (var run : record.getBeyondList()) {
+            require(beyond.isEmpty() || run.getFirst() > beyond.lastKey(), "runs of slots out of order");
+            beyond.put(run.getFirst(), run.getLast());
+        }
+        return new Slots(record.getEpoch(), record.getUpTo(), beyond);
+    }
+
+    private static HandoverRecord handover(Handover handover) {
+        var record = HandoverRecord.newBuilder()
+                                   .setFrom(bubble(handover.from()))
+                                   .setEpoch(handover.epoch())
+                                   .setTo(bubble(handover.to()))
+                                   .setSlot(handover.slot())
+                                   .setCrossing(crossing(handover.crossing()))
+                                   .setDead(handover.dead());
+        if (handover.state() != null) {
+            record.setState(state(handover.state()));
+        }
+        return record.build();
+    }
+
+    private static Handover handover(HandoverRecord record) {
+        require(record.hasFrom() && record.hasTo() && record.hasCrossing(), "a handover with a part missing");
+        return new Handover(bubble(record.getFrom()), record.getEpoch(), bubble(record.getTo()), record.getSlot(),
+                            crossing(record.getCrossing()), record.hasState() ? state(record.getState()) : null,
+                            record.getDead());
+    }
+
+    private static SummaryRecord summary(Summary summary) {
+        var record = SummaryRecord.newBuilder()
+                                  .setNode(digest(summary.image().node()))
+                                  .setRun(summary.image().run())
+                                  .setName(backup(summary.image().name()))
+                                  .setFrom(bubble(summary.from()))
+                                  .setEpoch(summary.epoch())
+                                  .setTo(bubble(summary.to()))
+                                  .setGiven(summary.given())
+                                  .addAllOwedSlots(summary.owedSlots());
+        summary.owed().forEach(c -> record.addOwed(crossing(c)));
+        if (summary.got() != null) {
+            record.setGot(slots(summary.got()));
+        }
+        summary.accepted().forEach(c -> record.addAccepted(crossing(c)));
+        return record.build();
+    }
+
+    private static Summaries summaries(SummariesRecord record) {
+        return new Summaries(record.getSummariesList().stream().map(OwnershipCodec::summary).toList(),
+                             record.getRememberedList()
+                                   .stream()
+                                   .map(OwnershipCodec::bubble)
+                                   .collect(Collectors.toCollection(TreeSet::new)),
+                             !record.getSaysNothingOfRemembered());
+    }
+
+    private static Summary summary(SummaryRecord record) {
+        require(record.hasNode() && record.hasName() && record.hasFrom() && record.hasTo(),
+                "a summary with a part missing");
+        var slots = new TreeSet<Long>(record.getOwedSlotsList());
+        var owed = record.getOwedList()
+                         .stream()
+                         .map(OwnershipCodec::crossing)
+                         .collect(Collectors.toCollection(TreeSet::new));
+        require(record.getGiven() >= 0, "fewer than no slots given");
+        require(slots.size() == record.getOwedSlotsCount() && owed.size() == record.getOwedCount()
+                && slots.size() == owed.size(), "the owed slots and the owed handovers are not one for one");
+        require(slots.isEmpty() || slots.first() >= 1 && slots.last() <= record.getGiven(),
+                "an owed slot that was not given");
+        return new Summary(new BaseName(digest(record.getNode()), record.getRun(), backup(record.getName())),
+                           bubble(record.getFrom()), record.getEpoch(), bubble(record.getTo()), record.getGiven(),
+                           slots, owed, record.hasGot() ? slots(record.getGot()) : null,
+                           record.getAcceptedList()
+                                 .stream()
+                                 .map(OwnershipCodec::crossing)
+                                 .collect(Collectors.toCollection(TreeSet::new)));
     }
 
     /** The bytes of a state message: what a source sends to the owner, beside the log. */
@@ -356,19 +712,38 @@ public final class OwnershipCodec {
         if (wait != null && wait.isNoBackupYet()) {
             record.setAwaited(RegionWaitRecord.newBuilder().setNoBackup(true));
         } else if (wait != null) {
-            var awaited = RegionWaitRecord.newBuilder()
-                                          .setFrom(digest(wait.from()))
-                                          .setRun(wait.run())
-                                          .setEpoch(wait.epoch())
-                                          .setHeight(wait.height())
-                                          .setHeld(wait.held())
-                                          .addAllKeepers(keepers(wait.keepers()));
-            if (wait.backup() != null) {
-                awaited.setBackup(backup(wait.backup()));
-            }
-            record.setAwaited(awaited);
+            record.setAwaited(wait(wait));
+        }
+        if (hosting.stopped() != null) {
+            record.setStopped(wait(hosting.stopped()));
         }
         return record.build();
+    }
+
+    private static RegionWaitRecord wait(Hosting.Wait wait) {
+        var record = RegionWaitRecord.newBuilder()
+                                     .setFrom(digest(wait.from()))
+                                     .setRun(wait.run())
+                                     .setEpoch(wait.epoch())
+                                     .setHeight(wait.height())
+                                     .setHeld(wait.held())
+                                     .addAllKeepers(keepers(wait.keepers()));
+        if (wait.backup() != null) {
+            record.setBackup(backup(wait.backup()));
+        }
+        wait.without().forEach(region -> record.addWithout(bubble(region)));
+        return record.build();
+    }
+
+    private static Hosting.Wait wait(RegionWaitRecord record) {
+        require(record.hasFrom(), "a region that waits for no node");
+        // An awaited wait for a first backup is read before this; what a stopped region has is a backup.
+        require(!record.getNoBackup(), "a stopped region that waits for a first backup");
+        var without = record.getWithoutList().stream().map(OwnershipCodec::bubble).collect(Collectors.toSet());
+        require(without.size() == record.getWithoutCount(), "a region named twice as owing no report");
+        return new Hosting.Wait(digest(record.getFrom()), record.getRun(), record.getEpoch(), record.getHeight(),
+                                record.getHeld(), record.hasBackup() ? backup(record.getBackup()) : null,
+                                keepers(record.getKeepersList()), without);
     }
 
     static Hosting hosting(HostingRecord record) {
@@ -376,19 +751,16 @@ public final class OwnershipCodec {
         if (record.hasAwaited()) {
             var awaited = record.getAwaited();
             if (awaited.getNoBackup()) {
-                require(!awaited.hasFrom() && !awaited.hasBackup() && awaited.getKeepersCount() == 0,
-                        "a wait for the first backup that names one");
+                require(!awaited.hasFrom() && !awaited.hasBackup() && awaited.getKeepersCount() == 0
+                        && awaited.getWithoutCount() == 0, "a wait for the first backup that names one");
                 wait = new Hosting.Wait(null, awaited.getRun(), awaited.getEpoch(), awaited.getHeight(),
                                         awaited.getHeld(), null, Keepers.NONE);
             } else {
-                require(awaited.hasFrom(), "a region that waits for no node");
-                wait = new Hosting.Wait(digest(awaited.getFrom()), awaited.getRun(), awaited.getEpoch(),
-                                        awaited.getHeight(), awaited.getHeld(),
-                                        awaited.hasBackup() ? backup(awaited.getBackup()) : null,
-                                        keepers(awaited.getKeepersList()));
+                wait = wait(awaited);
             }
         }
-        return new Hosting(sourceRun(record.getRun()), record.getEpoch(), wait);
+        return new Hosting(sourceRun(record.getRun()), record.getEpoch(), wait,
+                           record.hasStopped() ? wait(record.getStopped()) : null);
     }
 
     private static CorrectionRecord correction(Correction correction) {
@@ -428,6 +800,19 @@ public final class OwnershipCodec {
             record.setMove(move);
         }
         items.takeovers().forEach(t -> record.addTakeovers(takeover(t)));
+        items.stops().forEach(s -> record.addStops(stop(s)));
+        items.restarts()
+             .forEach(r -> record.addRestarts(RegionRestartRecord.newBuilder()
+                                                                 .setRegion(bubble(r.region()))
+                                                                 .setEpoch(r.epoch())
+                                                                 .setBase(baseName(r.base()))
+                                                                 .setTarget(digest(r.target()))));
+        items.unopened()
+             .forEach(u -> record.addUnopened(UnopenedTakeoverRecord.newBuilder()
+                                                                    .setRegion(bubble(u.region()))
+                                                                    .setAbsent(digest(u.absent()))
+                                                                    .setEpoch(u.epoch())
+                                                                    .setTarget(digest(u.target()))));
         return record.build();
     }
 
@@ -446,7 +831,53 @@ public final class OwnershipCodec {
                                    require(a.hasRegion(), "an arrival of no region");
                                    return new RegionArrival(bubble(a.getRegion()), a.getEpoch(), a.getTick());
                                }).toList(), move,
-                               record.getTakeoversList().stream().map(OwnershipCodec::takeover).toList());
+                               record.getTakeoversList().stream().map(OwnershipCodec::takeover).toList(),
+                               record.getStopsList().stream().map(OwnershipCodec::stop).toList(),
+                               record.getRestartsList().stream().map(r -> {
+                                   require(r.hasRegion() && r.hasBase() && r.hasTarget(),
+                                           "a restart with a part missing");
+                                   return new RegionRestart(bubble(r.getRegion()), r.getEpoch(), baseName(r.getBase()),
+                                                            digest(r.getTarget()));
+                               }).toList(),
+                               record.getUnopenedList().stream().map(u -> {
+                                   require(u.hasRegion() && u.hasAbsent() && u.hasTarget(),
+                                           "an item of a node that never opened with a part missing");
+                                   return new UnopenedTakeover(bubble(u.getRegion()), digest(u.getAbsent()),
+                                                               u.getEpoch(), digest(u.getTarget()));
+                               }).toList());
+    }
+
+    private static BaseNameRecord baseName(BaseName base) {
+        return BaseNameRecord.newBuilder()
+                             .setNode(digest(base.node()))
+                             .setRun(base.run())
+                             .setBackup(backup(base.name()))
+                             .build();
+    }
+
+    private static BaseName baseName(BaseNameRecord record) {
+        require(record.hasNode() && record.hasBackup(), "a backup that is not named in full");
+        return new BaseName(digest(record.getNode()), record.getRun(), backup(record.getBackup()));
+    }
+
+    private static RegionStopRecord stop(RegionStop stop) {
+        var record = RegionStopRecord.newBuilder()
+                                     .setRegion(bubble(stop.region()))
+                                     .setEpoch(stop.epoch())
+                                     .setBase(baseName(stop.base()));
+        stop.answered()
+            .forEach((node, run) -> record.addAnswered(AnswerRecord.newBuilder().setNode(digest(node)).setRun(run)));
+        return record.build();
+    }
+
+    private static RegionStop stop(RegionStopRecord record) {
+        require(record.hasRegion() && record.hasBase(), "a stop with a part missing");
+        var answered = new HashMap<Digest, Long>();
+        for (var answer : record.getAnsweredList()) {
+            require(answer.hasNode(), "an answer of no node");
+            require(answered.put(digest(answer.getNode()), answer.getRun()) == null, "a node that answered twice");
+        }
+        return new RegionStop(bubble(record.getRegion()), record.getEpoch(), baseName(record.getBase()), answered);
     }
 
     private static TakeoverRecord takeover(Takeover takeover) {

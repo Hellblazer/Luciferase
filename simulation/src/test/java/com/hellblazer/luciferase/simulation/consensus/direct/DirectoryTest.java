@@ -68,7 +68,6 @@ class DirectoryTest {
     @Test
     void aConfirmationNamesTheRunsOfItsKeepers() {
         assertTrue(directory.apply(confirm(0, 1, 0, 1, 2)));
-        assertFalse(directory.apply(new ComeBack(3, 1)), "it still has a region");
         assertFalse(directory.apply(new ComeBack(9, 1)), "a node that there is not");
         assertTrue(directory.apply(confirm(3, 1, 0, 1, 2)));
         assertTrue(directory.apply(new TakeOver(3, 0, Map.of(3, 2))));
@@ -116,6 +115,45 @@ class DirectoryTest {
         assertTrue(directory.mayKeep(2, Set.of(0, 3)));
         assertTrue(directory.apply(new TakeOver(0, 1, Map.of(0, 3))));
         assertTrue(directory.apply(new PutOut(0, 1)));
+    }
+
+    /** The log still has region 0 with the earlier run. Until it is taken over, it is with nobody. */
+    @Test
+    void aNodeMayTakeOverItsOwnEarlierRun() {
+        assertTrue(directory.apply(confirm(0, 1, 0, 1, 2)));
+        assertFalse(directory.apply(new TakeOver(0, 0, Map.of(0, 0))), "that run is open");
+        assertTrue(directory.apply(new PutOut(0, 0)));
+        assertFalse(directory.apply(new TakeOver(0, 0, Map.of(0, 0))), "it is put out");
+        assertTrue(directory.apply(new ComeBack(0, 1)));
+        assertEquals(Set.of(), directory.regionsOf(0));
+        assertEquals(Set.of(0L), directory.runsToTakeOver(0));
+        assertFalse(directory.hostIsOpen(0));
+        assertFalse(directory.apply(new Confirm(new ImageName(0, 1, 1), first(1, 2), Map.of(0, 0L))), "the new run does not have it");
+
+        assertFalse(directory.apply(new TakeOver(0, 1, Map.of(0, 1))), "nor can it be taken from there");
+        assertTrue(directory.apply(new TakeOver(0, 0, Map.of(0, 0))));
+        assertEquals(Set.of(0), directory.regionsOf(0));
+        assertEquals(1, directory.epoch(0));
+        assertTrue(directory.recovering(0));
+        assertTrue(directory.hostIsOpen(0));
+        assertTrue(directory.mayKeep(1, Set.of(0, 2)), "its present run goes on");
+        assertFalse(directory.apply(new TakeOver(0, 0, Map.of(0, 2))), "the same again");
+        assertTrue(directory.apply(new Confirm(new ImageName(0, 1, 1), first(1, 2), Map.of(0, 1L))));
+    }
+
+    /** Node 1 has taken region 0 over and has started again. What it had in its earlier run its new one can't have stopped. */
+    @Test
+    void aNewRunAsksForNoStopOfWhatTheEarlierOneHad() {
+        assertTrue(directory.apply(confirm(0, 1, 0, 1, 2)));
+        assertTrue(directory.apply(new TakeOver(0, 0, Map.of(0, 1))));
+        assertTrue(directory.apply(new ComeBack(1, 1)));
+        assertTrue(directory.apply(new ComeBack(2, 1)));
+        var answered = Map.of(2, 1L, 3, 0L);
+        var base = directory.base(0).image();
+        assertTrue(directory.lost(0, answered));
+        assertFalse(directory.apply(new Stop(0, 1, base, 1, 1, 1, answered)));
+        assertTrue(directory.apply(new TakeOver(1, 0, Map.of(0, 1, 1, 3))));
+        assertTrue(directory.apply(new Stop(0, 2, base, 1, 1, 2, answered)));
     }
 
     /** The entry that puts it out comes later, or not at all. */

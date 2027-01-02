@@ -8,6 +8,7 @@ import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 
 import java.util.*;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * What does the node submit now? (RDR-025, "Submitting until it is decided", "Per tick: batching and back-pressure",
@@ -29,8 +30,9 @@ import java.util.stream.Collectors;
  * A batch is of the format of the world whose maps the node has ({@link OwnershipMaps#kind}). In a direct world the node
  * submits no entity item, no region move and no takeover: a batch that would hold one is refused here, before it is
  * submitted. So is a save to load, since such a world has none. The operator's marks go as they are, and the maps refuse
- * what a mark asks to save. The node names no confirmed backup and no region's arrival yet, since {@link Confirmed} names
- * no keepers.
+ * what a mark asks to save. There the node says its newest backup that all its keepers have answered, with the keepers,
+ * once the maps lack it and would take it, and that alone is reason for a batch; with it, or after the maps have it, it
+ * says the arrival of each region that it waits for and that the backup has.
  * <p>
  * What the map waits for is read from the map on every call. An owner that has taken up the state says so, an owner
  * whose source says "removed" submits the removal instead, and a node that owes a state it does not have, after a
@@ -141,18 +143,25 @@ public final class SubmitRule {
     }
 
     /**
-     * The newest backup of the node's run that both holders have confirmed.
+     * The newest backup of the node's run that all its holders have confirmed.
      *
      * @param name    the backup, or null as long as none of this run is confirmed
      * @param regions the regions whose state it has, each with its epoch
+     * @param keepers in a direct world, who has it, each with the run in which it said so; else none
      */
-    public record Confirmed(BackupName name, Map<UUID, Long> regions) {
+    public record Confirmed(BackupName name, Map<UUID, Long> regions, Keepers keepers) {
 
         /** Before the first of the run is confirmed. */
         public static final Confirmed NOTHING = new Confirmed(null, Map.of());
 
         public Confirmed {
             regions = Map.copyOf(regions);
+            Objects.requireNonNull(keepers, "keepers");
+        }
+
+        /** Of a world whose log names no keepers. */
+        public Confirmed(BackupName name, Map<UUID, Long> regions) {
+            this(name, regions, Keepers.NONE);
         }
 
         public static Confirmed of(Backup backup) {
@@ -164,6 +173,27 @@ public final class SubmitRule {
 
         long height() {
             return name == null ? 0 : name.height();
+        }
+
+        /**
+         * In a direct world, the arrivals that rest on this backup of the node's run: of each region of it that the maps
+         * still wait for, and that the backup has at the epoch of the present hosting, in the order of the regions. An
+         * epoch is of one host, so the node hosts these. A region of the backup without its arrival would be started
+         * again, after the node's failure, from a backup of before; an arrival of a region that the backup lacks would
+         * end the wait for a state that no copy has. So both come from the backup. The one rule for it: {@link SubmitRule}
+         * and {@link DirectBackups#confirmation} take it from here.
+         */
+        List<RegionArrival> arrivals(OwnershipMaps maps) {
+            return regions.entrySet()
+                          .stream()
+                          .sorted(Map.Entry.comparingByKey())
+                          .flatMap(region -> {
+                              var hosting = maps.placement().hosting(region.getKey()).orElseThrow();
+                              return hosting.awaited() != null && hosting.epoch() == region.getValue()
+                                     ? Stream.of(new RegionArrival(region.getKey(), hosting.epoch(), name.tick()))
+                                     : Stream.empty();
+                          })
+                          .toList();
         }
     }
 
@@ -202,6 +232,12 @@ public final class SubmitRule {
      * @param maxBatchBytes        a new batch is cut here; it always takes at least one item
      * @param freshWorld           the name that a seed of a direct world carries: a random UUID from a source of the
      *                             caller's own, not from the node's seed. Null on a node that seeds no direct world
+     * @param stops                in a direct world, the regions that this node asks to have stopped
+     * @param restarts             in a direct world, the stopped regions that the operator wants started
+     * @param absent               in a direct world, the nodes that never opened a run and whose regions the operator
+     *                             wants given to others, on the tick on which he says so or on several. None unless he
+     *                             does. The rule remembers no command: one given while the node is at its limit of
+     *                             undecided batches is dropped, and has to be given again
      */
     public record Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
                          boolean padding,
@@ -211,7 +247,7 @@ public final class SubmitRule {
                          List<Silent> silent,
                          Set<BatchId> ended,
                          Set<Digest> view, Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes,
-                         UUID freshWorld) {
+                         UUID freshWorld, List<RegionStop> stops, List<RegionRestart> restarts, List<Digest> absent) {
         public Inputs {
             Objects.requireNonNull(node, "node");
             Objects.requireNonNull(created, "created");
@@ -226,6 +262,33 @@ public final class SubmitRule {
             Objects.requireNonNull(ended, "ended");
             Objects.requireNonNull(view, "view");
             Objects.requireNonNull(choamMembers, "choamMembers");
+            Objects.requireNonNull(stops, "stops");
+            Objects.requireNonNull(restarts, "restarts");
+            Objects.requireNonNull(absent, "absent");
+        }
+
+        /** Of a node that has no command about nodes that never opened a run. */
+        public Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
+                      boolean padding, List<PlacementEntry> seed, Digest loads, long freshRun, Digest viewId, long tick,
+                      List<Crossing> crossings, List<String> removals, List<Takeover> takeovers, Confirmed confirmed,
+                      RegionsToGive.Now giving, boolean beatDue, Batch.Mark markDue, List<Silent> silent,
+                      Set<BatchId> ended, Set<Digest> view, Set<Digest> choamMembers, int maxUndecided,
+                      int maxBatchBytes, UUID freshWorld, List<RegionStop> stops, List<RegionRestart> restarts) {
+            this(node, created, cells, padding, seed, loads, freshRun, viewId, tick, crossings, removals, takeovers,
+                 confirmed, giving, beatDue, markDue, silent, ended, view, choamMembers, maxUndecided, maxBatchBytes,
+                 freshWorld, stops, restarts, List.of());
+        }
+
+        /** Of a node that asks for no stop and no restart. */
+        public Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
+                      boolean padding, List<PlacementEntry> seed, Digest loads, long freshRun, Digest viewId, long tick,
+                      List<Crossing> crossings, List<String> removals, List<Takeover> takeovers, Confirmed confirmed,
+                      RegionsToGive.Now giving, boolean beatDue, Batch.Mark markDue, List<Silent> silent,
+                      Set<BatchId> ended, Set<Digest> view, Set<Digest> choamMembers, int maxUndecided,
+                      int maxBatchBytes, UUID freshWorld) {
+            this(node, created, cells, padding, seed, loads, freshRun, viewId, tick, crossings, removals, takeovers,
+                 confirmed, giving, beatDue, markDue, silent, ended, view, choamMembers, maxUndecided, maxBatchBytes,
+                 freshWorld, List.of(), List.of());
         }
 
         /** Of a node that seeds no direct world. */
@@ -518,10 +581,51 @@ public final class SubmitRule {
             return in.silent().stream().filter(s -> !said.contains(s)).toList();
         }
 
+        /**
+         * In a direct world, the backup that the new batch is to say: the maps lack it and would take it, and no
+         * undecided batch says it. Else null.
+         */
+        private BackupName toConfirm() {
+            var candidate = in.confirmed();
+            if (candidate == null || candidate.name() == null) {
+                return null;
+            }
+            long tick = candidate.name().tick();
+            var had = maps.ownership().confirmed(self, run).filter(n -> n.tick() >= tick).isPresent();
+            var said = undecided.stream()
+                                .map(b -> b.regions().confirmed())
+                                .anyMatch(n -> n != null && n.tick() >= tick);
+            var refused = maps.refusalOfKeepers(self, candidate.keepers()).isPresent();
+            return had || said || refused ? null : candidate.name();
+        }
+
+        private boolean inTheMaps(BackupName backup) {
+            return maps.ownership().confirmed(self, run).equals(Optional.of(backup));
+        }
+
+        /**
+         * The same in a direct world: an arrival rests on a backup, so it goes with the one that the batch says, or
+         * after the maps have taken that one, and only for a region that the backup has at its present epoch.
+         */
+        private List<RegionArrival> regionArrivalsOnABackup() {
+            var candidate = in.confirmed();
+            if (candidate == null || candidate.name() == null || toConfirm() == null && !inTheMaps(candidate.name())) {
+                return List.of();
+            }
+            var said = undecided.stream()
+                                .flatMap(b -> b.regions().arrivals().stream())
+                                .map(a -> Map.entry(a.region(), a.epoch()))
+                                .collect(Collectors.toSet());
+            return candidate.arrivals(maps)
+                            .stream()
+                            .filter(a -> !said.contains(Map.entry(a.region(), a.epoch())))
+                            .toList();
+        }
+
         /** The regions whose state this node has, and a confirmed backup of its own: no undecided batch says so yet. */
         private List<RegionArrival> regionArrivals() {
             if (direct()) {
-                return List.of(); // one names the backup that it rests on, which Confirmed does not give yet
+                return regionArrivalsOnABackup();
             }
             var said = undecided.stream().flatMap(b -> b.regions().arrivals().stream()).collect(Collectors.toSet());
             return in.node()
@@ -541,6 +645,54 @@ public final class SubmitRule {
                                 .map(t -> new BatchId(t.node(), t.run(), 0))
                                 .collect(Collectors.toSet());
             return in.takeovers().stream().filter(t -> !said.contains(new BatchId(t.node(), t.run(), 0))).toList();
+        }
+
+        /** The stops asked for, one for a region, of regions for which no undecided batch asks. */
+        private List<RegionStop> stops() {
+            var said = undecided.stream()
+                                .flatMap(b -> b.regions().stops().stream())
+                                .map(RegionStop::region)
+                                .collect(Collectors.toSet());
+            return in.stops().stream().filter(s -> said.add(s.region())).toList();
+        }
+
+        /** The operator's restarts, one for a region, of regions for which no undecided batch holds one. */
+        private List<RegionRestart> restarts() {
+            var said = undecided.stream()
+                                .flatMap(b -> b.regions().restarts().stream())
+                                .map(RegionRestart::region)
+                                .collect(Collectors.toSet());
+            return in.restarts().stream().filter(r -> said.add(r.region())).toList();
+        }
+
+        /**
+         * On the operator's command, one item for each region that is still placed on a node that he names and that has
+         * never opened a run, but for the regions of which an undecided batch holds an item. The new hosts are shared out
+         * as in a takeover, among the nodes in the view that can get regions; with none there, there is nothing to say.
+         */
+        private List<UnopenedTakeover> unopened() {
+            if (in.absent().isEmpty()) {
+                return List.of();
+            }
+            var placement = maps.placement();
+            var said = undecided.stream()
+                                .flatMap(b -> b.regions().unopened().stream())
+                                .map(UnopenedTakeover::region)
+                                .collect(Collectors.toSet());
+            var regions = placement.unopened()
+                                   .stream()
+                                   .filter(r -> in.absent().contains(placement.get(r).orElseThrow().node())
+                                                && !said.contains(r))
+                                   .toList();
+            var receivers = Takeovers.receivers(maps, in.view());
+            if (regions.isEmpty() || receivers.isEmpty()) {
+                return List.of();
+            }
+            var shares = Takeovers.share(regions, maps, receivers);
+            return regions.stream()
+                          .map(r -> new UnopenedTakeover(r, placement.get(r).orElseThrow().node(), epoch(r),
+                                                         shares.get(r)))
+                          .toList();
         }
 
         private boolean direct() {
@@ -673,6 +825,9 @@ public final class SubmitRule {
             var releases = releases();
             var regionArrivals = regionArrivals();
             var takeovers = takeovers();
+            var stops = stops();
+            var restarts = restarts();
+            var unopened = unopened();
             var given = in.giving().move() != null && proposable(in.giving().move().target()) ? in.giving().move() : null;
 
             var moves = new ArrayList<Move>();
@@ -691,13 +846,14 @@ public final class SubmitRule {
 
             if (limited) {
                 atLimit += removals.size() + arrivals.size() + releases.size() + regionArrivals.size()
-                           + takeovers.size() + (given == null ? 0 : 1) + moves.size();
+                           + takeovers.size() + stops.size() + restarts.size() + unopened.size()
+                           + (given == null ? 0 : 1) + moves.size();
                 heldRemovals.addAll(removals);
                 return null;
             }
 
-            // Cut at the size limit, which regions do not count against: a takeover names all of a run's at once. Arrivals
-            // and releases that are left out are found in the map again.
+            // Cut at the size limit, which regions do not count against: a takeover names all of a run's at once, and so do
+            // the items of a node that never opened. Arrivals and releases that are left out are found in the map again.
             var silent = silent();
             var bytes = silent.stream().mapToInt(OwnershipCodec::sizeOf).sum();
             var takenRemovals = new ArrayList<Removal>();
@@ -734,14 +890,18 @@ public final class SubmitRule {
                     takenMoves.add(move);
                 }
             }
+            // The log of a direct world takes a confirmation only with its keepers, and waits for it: it is reason
+            // enough for a batch. In a logged world the name goes along with a batch that there is for something else.
+            var said = direct() ? toConfirm() : null;
             if (!settling && takenMoves.isEmpty() && silent.isEmpty() && regionArrivals.isEmpty() && takeovers.isEmpty()
-                && given == null && !in.beatDue() && mark == Batch.Mark.NONE && !tombstoneWaits()) {
+                && stops.isEmpty() && restarts.isEmpty() && unopened.isEmpty() && given == null && !in.beatDue()
+                && mark == Batch.Mark.NONE && said == null && !tombstoneWaits()) {
                 return null;
             }
-            // The log of a direct world takes a confirmation only with its keepers.
-            var name = in.confirmed() == null || direct() ? null : in.confirmed().name();
+            var name = direct() ? said : in.confirmed() == null ? null : in.confirmed().name();
             return add(takenMoves, takenRemovals, takenArrivals, takenReleases, silent,
-                       new RegionItems(name, regionArrivals, given, takeovers), mark);
+                       new RegionItems(name, said == null ? Keepers.NONE : in.confirmed().keepers(), regionArrivals,
+                                       given, takeovers, stops, restarts, unopened), mark);
         }
 
         private Optional<Move> crossingMove(Crossing crossing) {

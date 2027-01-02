@@ -617,11 +617,13 @@ can therefore change behaviour.
 
 For every potential observer region, intersect the swept leg with its
 cells expanded by maximum sensing reach, allowed ownership slack and the
-distance the mover can cover during S. Include corner neighbours and distant
-cells within reach. Schedule publication on entry even if the leg never
-changes. Publish replacements to existing readers on a change and send
-dated withdrawals on exit, death or transfer. A replacement invalidates
-obsolete entry and exit predictions. Include births and stationary legs.
+distance the mover can cover during S + q. The extra quantum q is needed
+because a contact ending at t uses the observation in force at t − q.
+Include corner neighbours and distant cells within reach. Schedule
+publication on entry even if the leg never changes. Publish replacements
+to existing readers on a change and send dated withdrawals on exit, death
+or transfer. A replacement invalidates obsolete entry and exit predictions.
+Include births and stationary legs.
 When bounds cannot be certified, publish to all potentially affected regions.
 
 Use entity, owner version, leg generation and sequence to reject stale
@@ -1251,3 +1253,5 @@ save format or establish a performance result.
 - 2026-12-31 UTC. Align checkpoint proof and ordinary reload with
   the RDR-025 proposal at 35eb2bb18.
 - 2026-12-31: Gate round 2 — PASSED (0 Critical, 0 Significant, 0 ship-blocker(s)); blob `6c3fe8ff2bec`; critique `Luciferase_rdr/026-gate-critique-2026-12-31-r2`.
+- 2027-01-01 UTC. Clarify D6 publication coverage for contacts ending
+  at t. Allow for travel during S + q under the D3 observation rule.

@@ -31,8 +31,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The rules of the log of a direct world (RDR-027, "Direct handover"): which confirmation of a backup the maps take,
- * when a region's wait ends, and what a region can be started from. No takeover and no stop: those are the next
- * increment. A hosts regions A1 and A2, B hosts B1, C hosts C1; D joins where a test needs a fourth member; P is a
+ * when a region's wait ends, and what a region can be started from. Takeover, stop and restart are in
+ * {@link DirectTakeoverRulesTest}. A hosts regions A1 and A2, B hosts B1, C hosts C1; D joins where a test needs a fourth member; P is a
  * padding member. Every batch goes through its bytes, and after each the maps are restored from a checkpoint and
  * copied, and both have to hold all of them.
  */
@@ -566,11 +566,6 @@ class DirectRulesTest {
 
     // What a region can be started from.
 
-    /**
-     * A region that waits for an earlier host's backup is entered with that backup, never with the last one of its
-     * present host, which may not have it. The wait is as a takeover will leave it; takeovers are the next increment, so
-     * it is written into a checkpoint here.
-     */
     /** What an earlier run of the host had confirmed says nothing about what its current run holds. */
     @Test
     void anArrivalCountsOnlyAgainstTheRunsOwnConfirmedBackup() throws InvalidProtocolBufferException {
@@ -581,6 +576,7 @@ class DirectRulesTest {
         open(B, again, false, List.of());
         assertConfirmed(B, RUN_B, 7, keptBy(A, RUN_A, C, RUN_C));
 
+        open(A, RUN_A + 1, false, List.of()); // the source run is over, as after a takeover
         var taken = OwnershipMaps.restore(takenByB(Checkpoint.parseFrom(maps.checkpoint()), again).toByteArray(), height,
                                           WorldKind.DIRECT);
         var arrival = new Batch(Batch.DIRECT_FORMAT, new BatchId(B, again, 1), false, List.of(), null, 0, List.of(),
@@ -589,11 +585,15 @@ class DirectRulesTest {
 
         var own = new Batch(Batch.DIRECT_FORMAT, new BatchId(B, again, 2), false, List.of(), null, 0, List.of(),
                             List.of(), List.of(), List.of(), List.of(),
-                            confirming(1, keptBy(A, RUN_A, C, RUN_C), new RegionArrival(A1, 2, 1)), 0);
+                            confirming(1, keptBy(A, RUN_A + 1, C, RUN_C), new RegionArrival(A1, 2, 1)), 0);
         assertTaken(taken.apply(own, height + 2));
         assertNull(taken.placement().hosting(A1).orElseThrow().awaited());
     }
 
+    /**
+     * A region that waits for an earlier host's backup is entered with that backup, never with the last one of its
+     * present host, which may not have it. The wait is written into a checkpoint here, like one that a takeover leaves.
+     */
     @Test
     void aRegionThatWaitsIsEnteredWithTheBackupThatItWaitsFor() throws InvalidProtocolBufferException {
         start(B, C);
@@ -606,6 +606,7 @@ class DirectRulesTest {
         assertEquals(Map.of(A1, new BaseName(A, RUN_A, new BackupName(1, 1)), B1,
                             new BaseName(B, RUN_B, new BackupName(7, 1))), maps.bases());
 
+        open(A, RUN_A + 1, false, List.of()); // the source run is over, as after a takeover
         var written = takenByB(Checkpoint.parseFrom(maps.checkpoint())).toByteArray();
         var taken = OwnershipMaps.restore(written, height, WorldKind.DIRECT);
         assertArrayEquals(written, taken.checkpoint(), "the wait is written again as it was read");
@@ -715,6 +716,7 @@ class DirectRulesTest {
         start(B, C, D, P);
         assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C)));
         arrive(A, RUN_A, A1, 1);
+        open(A, RUN_A + 1, false, List.of()); // the source run is over, as after a takeover
         var good = Checkpoint.parseFrom(maps.checkpoint());
         var waiting = indexOf(good, A2);
         var held = takenByB(good);
@@ -872,6 +874,61 @@ class DirectRulesTest {
                                                         bytes::toString)));
     }
 
+    /**
+     * Only the wait's own rule refuses this one in a world whose entities go through the log: nothing else there asks
+     * whether a wait that names a backup is held.
+     */
+    @Test
+    void aLoggedCheckpointWithAWaitThatIsNotHeldAndNamesABackupIsRefused() throws InvalidProtocolBufferException {
+        var logged = new OwnershipMaps();
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 0), false, regions(), null, 0, List.of(), List.of(),
+                               0), 1);
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(B, RUN_B, 0), false, List.of(), null, 0, List.of(), List.of(),
+                               0), 1);
+        var good = Checkpoint.parseFrom(logged.checkpoint());
+        var held = takenByB(good);
+        var at = indexOf(held, A1);
+        var bare = held.toBuilder()
+                       .setPlacement(at, withWait(held.getPlacement(at), w -> w.clearKeepers()))
+                       .build();
+        assertNotNull(OwnershipMaps.restore(bare.toByteArray(), 1));
+        var unheld = bare.toBuilder()
+                         .setPlacement(at, withWait(bare.getPlacement(at), w -> w.setHeld(false)))
+                         .build();
+        assertThrows(IllegalArgumentException.class, () -> OwnershipMaps.restore(unheld.toByteArray(), 1));
+    }
+
+    /** A confirmation is taken for the current run of its sender only, so no maps file one under another run. */
+    @Test
+    void aConfirmationFiledUnderARunThatItsNodeNeverHadIsRefused() throws InvalidProtocolBufferException {
+        start(B, C);
+        assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C)));
+        var logged = new OwnershipMaps();
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 0), false, regions(), null, 0, List.of(), List.of(),
+                               0), 1);
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 1), false, List.of(), null, 0, List.of(), List.of(),
+                               List.of(), List.of(), List.of(), confirming(1, Keepers.NONE), 0), 1);
+        for (var of : List.of(maps, logged)) {
+            var good = Checkpoint.parseFrom(of.checkpoint());
+            var at = good.getNodesList()
+                         .stream()
+                         .map(n -> OwnershipCodec.digest(n.getNode()))
+                         .toList()
+                         .indexOf(A);
+            var node = good.getNodes(at);
+            var elsewhere = good.toBuilder()
+                                .setNodes(at, node.toBuilder()
+                                                  .addConfirmed(node.getConfirmed(0).toBuilder().setRun(RUN_A + 99)))
+                                .build();
+            assertThrows(IllegalArgumentException.class,
+                         () -> OwnershipMaps.restore(elsewhere.toByteArray(), height, of.kind()), of.kind().name());
+        }
+        // One of a run that is closed stays: a region may still be started from it.
+        arrive(A, RUN_A, A1, 1);
+        open(A, RUN_A + 1, false, List.of()); // apply restores from the checkpoint after every batch
+        assertConfirmed(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C));
+    }
+
     private static PlacementRecord.Builder withWait(PlacementRecord entry,
                                                     java.util.function.UnaryOperator<RegionWaitRecord.Builder> change) {
         var hosting = entry.getHosting();
@@ -882,8 +939,8 @@ class DirectRulesTest {
     // What a node of a direct world writes.
 
     /**
-     * It names no confirmation yet: what it is told of its backups has no keepers, and the log of a direct world would
-     * refuse one without them. What a world of this kind does not hold it refuses itself, before it submits.
+     * It does not say a confirmation that names no keepers: the log of a direct world would refuse it. What a world of
+     * this kind does not hold it refuses itself, before it submits.
      */
     @Test
     void aNodeOfADirectWorldWritesItsBatchesInItsFormat() {
@@ -904,24 +961,28 @@ class DirectRulesTest {
 
         var takeover = new Takeover(B, RUN_B, null, List.of(new Takeover.Taken(B1, A, false)), List.of(), List.of());
         var reported = beat.outbox().report(beat.newBatch().id(), ApplyResult.ignored(ApplyResult.Status.APPLIED));
-        assertThrows(IllegalArgumentException.class,
-                     () -> decide(reported, List.of(), true, List.of(takeover), SubmitRule.Confirmed.NOTHING));
+        var carried = decide(reported, List.of(), true, List.of(takeover), SubmitRule.Confirmed.NOTHING);
+        assertEquals(List.of(takeover), carried.newBatch().regions().takeovers(), "and it submits a takeover");
     }
 
     /**
      * B has taken up A1 from A's backup, so its region states have an arrival to report. In a direct world it is not
-     * said yet: an arrival names the backup that it rests on, which the node does not know here.
+     * said without a backup of B's own: an arrival names the one that it rests on.
      */
     @Test
-    void aNodeOfADirectWorldSaysNoArrivalYet() throws InvalidProtocolBufferException {
+    void aNodeOfADirectWorldSaysNoArrivalWithoutABackupOfItsOwn() throws InvalidProtocolBufferException {
         start(B, C);
         assertTaken(confirm(B, RUN_B, 7, keptBy(A, RUN_A, C, RUN_C)));
         arrive(B, RUN_B, B1, 7);
+        open(A, RUN_A + 1, false, List.of()); // the source run is over, as after a takeover
         var taken = OwnershipMaps.restore(takenByB(Checkpoint.parseFrom(maps.checkpoint())).toByteArray(), height,
                                           WorldKind.DIRECT);
         var states = new RegionStates(B);
-        states.receive(new Backup(A, RUN_A, new BackupName(1, 1), List.of(), List.of(), List.of()));
-        assertEquals(List.of(new RegionState(A1, 2, List.of())), states.takeUp(taken, RUN_B));
+        var wait = taken.placement().hosting(A1).orElseThrow().awaited();
+        states.receive(new Backup(A, RUN_A, new BackupName(1, 1),
+                                  List.of(new RegionState(A1, wait.epoch(), List.of())), List.of(), List.of()));
+        assertEquals(List.of(), states.takeUp(taken, RUN_B), "the crossing logic restores it, and starts it");
+        states.started(A1, taken);
         assertEquals(List.of(new RegionArrival(A1, 2)), states.arrived(taken, RUN_B));
 
         var view = new RunRule.NodeView(true, B, taken, Outbox.start(RUN_B), new HandoverStates(B), states, Set.of(),

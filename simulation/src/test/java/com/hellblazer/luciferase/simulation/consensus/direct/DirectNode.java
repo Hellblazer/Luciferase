@@ -79,7 +79,9 @@ final class DirectNode<S> {
 
     /** What became of a handover that came. Only the first changes anything that is visible. */
     enum Outcome {
-        ACCEPTED, KNOWN, REFUSED
+        ACCEPTED, KNOWN, REFUSED,
+        /** Another entity has this key here, or came with this crossing. Refused, and no repeat will help: to be reported. */
+        CONFLICT
     }
 
     /**
@@ -150,10 +152,15 @@ final class DirectNode<S> {
     private final Set<Rule>                            leftOut;
     private final Map<Integer, Region>                 regions = new TreeMap<>();
     private final Map<ImageName, NodeImage<S>>         kept    = new HashMap<>();
-    /** By sender and receiver: a summary whose entry this node has not come to in the log. */
+    /**
+     * By the sending region, the receiving one and the node that made the backup: a summary whose entry this node has
+     * not come to in the log.
+     */
     private final Map<List<Integer>, Summary<S>>       early   = new HashMap<>();
     /** What others have said, by backup: they have no copy, in this run. */
     private final Map<ImageName, Map<Integer, Long>>   without = new HashMap<>();
+    /** What each region here has reported, by the other region. Nothing in it changes while both keep their epochs. */
+    private final Map<List<Integer>, Report<S>>        reported = new HashMap<>();
     /** The requests for a stop that this node has not read the decision of, by region. */
     private final Map<Integer, Stop>                   asked   = new TreeMap<>();
     private       long                                 requests;
@@ -195,6 +202,11 @@ final class DirectNode<S> {
     boolean runs(int region) {
         var r = regions.get(region);
         return r != null && r.runs && begun(region);
+    }
+
+    /** All that the node has of the region now, for a test that looks at it. */
+    Optional<RegionImage<S>> view(int region) {
+        return Optional.ofNullable(regions.get(region)).map(Region::image);
     }
 
     /** The entities that run in the region here, with their states. */
@@ -252,7 +264,8 @@ final class DirectNode<S> {
 
     /**
      * Whether the entity may start for the other region now. It waits for a confirmed backup of its arrival, between two regions
-     * of one node as well.
+     * of one node as well. Nothing starts for a region that is stopped, that has no confirmed backup yet, or whose host the log
+     * has put out or ended.
      * <p>
      * To exempt crossings inside a node, a change here is not enough. Other places build on the wait:
      * <ul>
@@ -269,7 +282,7 @@ final class DirectNode<S> {
         if (!runs(region) || to == region || !directory.regions().contains(to) || !r.entities.containsKey(entity)) {
             return false;
         }
-        if (directory.stopped(to) || !begun(to)) {
+        if (directory.stopped(to) || !directory.hostIsOpen(to) || !begun(to)) {
             return false;
         }
         return leftOut.contains(Rule.WAITS_UNTIL_CONFIRMED) || r.confirmed(entity);
@@ -311,6 +324,11 @@ final class DirectNode<S> {
         return regions.get(region).accepted.size();
     }
 
+    /** How many summaries wait for their entry, for a test. */
+    int waiting() {
+        return early.size();
+    }
+
     private Handover<S> message(Region r, Crossing crossing, Owed<S> owed) {
         return new Handover<>(directory.world(), r.id, r.epoch, owed.to(), owed.slot(), crossing, owed.state(), owed.dead());
     }
@@ -333,6 +351,12 @@ final class DirectNode<S> {
         }
         if (got.covers(h.slot())) {
             return Outcome.KNOWN;
+        }
+        var earlier = r.accepted.get(h.crossing());
+        // an honest repeat under another slot comes from the same region, under a later epoch than the accepted one
+        if (earlier == null ? r.entities.containsKey(h.crossing().entity())
+                            : earlier.from() != h.from() || earlier.epoch() >= h.epoch()) {
+            return Outcome.CONFLICT;
         }
         r.got.put(h.from(), got.with(h.slot()));
         // it can have come under a slot of an earlier epoch
@@ -372,24 +396,36 @@ final class DirectNode<S> {
                 });
                 messages.add(new Summary<>(directory.world(), directory.base(r.id).image(), r.id, r.epoch, to,
                                            r.base.given().getOrDefault(to, 0L), slots, owed, r.base.got().get(to),
-                                           acceptedFrom(r.base, to)));
+                                           acceptedFrom(r.base, to, directory.epoch(to))));
             }
         }
         return messages;
     }
 
-    /** A summary. It counts once this node has come to the entry that confirms its backup, and no longer than that is the last. */
+    /**
+     * A summary. It counts once this node has come to the entry that confirms its backup, and also when a later backup
+     * of the same run and epoch is confirmed by then: what it says is as true of that one. Of those that wait the first
+     * is kept for each pair of regions and sending node. If it were the newest, a node that stays behind the log would
+     * never come to the entry of any. The one that waits goes once its backup is confirmed, or its epoch or its run is
+     * over. No entity is named again once it has died ({@link #expect}), and the rule needs that: what a summary lists
+     * of the time before a takeover would settle a handover of the new one under the same number.
+     */
     void take(Summary<S> s) {
         if (!s.world().equals(directory.world()) || !runs(s.to())) {
             return;
         }
         var base = directory.base(s.from());
-        if (base != null && base.image().equals(s.image()) && directory.epoch(s.from()) == s.epoch()) {
+        if (base != null && directory.epoch(s.from()) == s.epoch() && holds(base.image(), s.image())) {
             settle(regions.get(s.to()), s);
-        } else if (directory.mayStillBeConfirmed(s.image())) {
-            // under one epoch a region has one host, so that the numbers of its backups can be compared
-            early.merge(List.of(s.from(), s.to()), s, (a, b) -> b.epoch() > a.epoch() || (b.epoch() == a.epoch() && b.image().number() > a.image().number()) ? b : a);
+        } else if (s.epoch() >= directory.epoch(s.from()) && !directory.isOver(s.image())
+                   && directory.mayStillBeConfirmed(s.image())) {
+            early.putIfAbsent(List.of(s.from(), s.to(), s.image().node()), s);
         }
+    }
+
+    /** It is this backup, or a later one of the same run. */
+    private static boolean holds(ImageName confirmed, ImageName image) {
+        return confirmed.node() == image.node() && confirmed.run() == image.run() && confirmed.number() >= image.number();
     }
 
     private void settle(Region r, Summary<S> s) {
@@ -511,6 +547,8 @@ final class DirectNode<S> {
                 }
             });
         }
+        reported.values().removeIf(r -> !regions.containsKey(r.from()) || regions.get(r.from()).epoch != r.fromEpoch()
+                                        || !directory.recovering(r.to()) || directory.epoch(r.to()) != r.epoch());
         kept.keySet().removeIf(name -> !mayBeNeeded(name));
         without.keySet().removeIf(name -> !directory.inUse(name));
         var waiting = List.copyOf(early.values());
@@ -585,6 +623,8 @@ final class DirectNode<S> {
     /**
      * What the regions here have accepted, for each region that was taken over. A region that was taken over itself reports
      * from its backup. This node has come to the takeover in the log, so nothing from before it is accepted after the report.
+     * So the first report says enough, and is repeated as it is. Parts of two that were made at different times don't make one:
+     * an entity can have come in between.
      */
     List<Report<S>> reports() {
         var messages = new ArrayList<Report<S>>();
@@ -594,7 +634,7 @@ final class DirectNode<S> {
             }
             for (var to : directory.regions()) {
                 if (to != q.id && directory.recovering(to)) {
-                    messages.add(report(q, to));
+                    messages.add(reported.computeIfAbsent(List.of(q.id, to), k -> report(q, to)));
                 }
             }
         }
@@ -612,12 +652,17 @@ final class DirectNode<S> {
             var stands = here != null && here.number() == crossing.number();
             arrivals.add(new Arrival<>(crossing, confirmed, stands ? here.state() : null, !stands && q.died.contains(crossing.entity())));
         });
-        return new Report<>(directory.world(), q.id, to, directory.epoch(to), List.copyOf(arrivals), copy(q.accepted.keySet()));
+        return new Report<>(directory.world(), q.id, q.epoch, to, directory.epoch(to), List.copyOf(arrivals), copy(q.accepted.keySet()));
     }
 
+    /**
+     * A report counts only from the host that the reporting region has by this node's directory. One that is here stays if that
+     * region is taken over later.
+     */
     void take(Report<S> report) {
         var r = regions.get(report.to());
-        if (report.world().equals(directory.world()) && r != null && !r.runs && report.epoch() == r.epoch) {
+        if (report.world().equals(directory.world()) && r != null && !r.runs && report.epoch() == r.epoch
+            && report.fromEpoch() == directory.epoch(report.from())) {
             r.reports.putIfAbsent(report.from(), report);
         }
     }
@@ -736,10 +781,13 @@ final class DirectNode<S> {
         return r;
     }
 
-    private static Set<Crossing> acceptedFrom(RegionImage<?> image, int region) {
+    /**
+     * What came under an earlier epoch of the other region than the present one. What came under that one is in the slots.
+     */
+    private static Set<Crossing> acceptedFrom(RegionImage<?> image, int region, long epoch) {
         var from = new TreeSet<Crossing>();
         image.accepted().forEach((crossing, a) -> {
-            if (a.from() == region) {
+            if (a.from() == region && a.epoch() < epoch) {
                 from.add(crossing);
             }
         });

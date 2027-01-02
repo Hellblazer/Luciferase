@@ -266,14 +266,34 @@ margin is a fixed distance in model space.
    side of the margin. With no live host wait at the boundary, at the
    latest L beyond it. Do not send to a stopped region. Retain outstanding
    work until reconciliation or an explicit operator disposition.
-2. Accept only under current domain authority. Buffer a newer epoch until
-   the directory catches up and refuse obsolete runs. Reconcile pending
-   work under the new route. Return a retained outcome on retry. After
+2. Accept only under current domain authority and refuse obsolete runs.
+   Buffer a handover of a newer epoch until the directory catches up, or
+   refuse it. Such a refusal records nothing, closes no slot and sends no
+   receipt. The source keeps the obligation and repeats it by the wall
+   clock, never by simulated time. The first trial refuses and has no
+   buffer.
+   Reconcile pending work under the new route. Return a retained outcome on retry. After
    safe retirement reject a closed slot without reinstalling anything. Never advance a received sequence through
    a gap. A transport acknowledgement or stable view proves no installation.
 3. A removal in transit follows the entity as a numbered input after its
    arrival. Record death and duplicate suppression in the domain state.
    Neither death nor a second crossing may erase an outstanding obligation.
+
+   The first node code removes residents only, by a call on the region's
+   own node. A region that still owes the entity names the region it is
+   owed to. That answer reports no removal, and the caller tries again at
+   that region's node, which may be another machine. A removal is done
+   once a region has reported it and a backup of that region made
+   afterwards is confirmed under the same epoch. The first node code
+   cannot tell the caller yet when that is. If the region is taken over
+   before, the entity may be back and the caller tries again. That an
+   entity is not found proves no removal. A repeated call does not say
+   whether an earlier one removed the entity, so a caller that has lost
+   the answer may give up; it then reports "not found", and the entity may
+   still be alive. Removals over the network need an identity and a saved
+   outcome first. The caller must never use an entity ID again; a repeated
+   removal is harmless only on that condition.
+
 4. The source clears its obligation only on the evidence specified below.
    Keep the history needed for retries and saves. A failed or partitioned
    owner cannot choose its successor.
@@ -351,11 +371,17 @@ A live lease does not limit the age of a backup.
   separate from itself. Require fresh presence under “Who is there”.
   It can substitute a freshly observed keeper for a silent one on a **new** image without a prior log entry.
   Never change the set for an existing image or credit a silent keeper.
-- Bind the image and its acknowledgements to the world incarnation,
-  owner identity and run, image number and immutable set of keeper
-  identities and runs. Each keeper acknowledges its own retained copy.
-  At confirmation the log checks this tuple and the acknowledging
-  runs against the open runs and eligibility at that entry (research-4).
+- Bind the image and its acknowledgements to the world incarnation, owner
+  identity and run, image number and immutable set of keeper identities.
+  Each keeper acknowledges its own retained copy and names its run. If
+  that run ends before confirmation, the acknowledgement is void. The
+  worker may send the same image to the same keeper again, and only an
+  acknowledgement in the keeper's open run counts. At confirmation the log
+  checks, as of that entry, that the owner's run and the acknowledging
+  runs are open, that as many keepers are named as it asks for, and that
+  none of them is the owner or a padding member (research-4). It cannot
+  check that they are the keepers the image was made for. The worker
+  ensures that.
   Reject a replaced run even when the machine count is unchanged.
   Use log order (RDR-025 at `8ee7bebce`, research-6). If a keeper run
   ends before confirmation, retain the obligation and previous base.
@@ -376,12 +402,39 @@ A live lease does not limit the age of a backup.
 **Keeper retention (erratum, 2026-12-31).** Each named keeper run must
 retain the last confirmed image and every later image it has acknowledged.
 It may drop an image only when the log confirms a newer one for that run,
-even if the keeper configuration is unchanged. If n is confirmed and the
-keeper acknowledges n+1, receiving n+2 cannot retire either n or n+1.
+even if the keeper configuration is unchanged. Once the owner's run has
+ended and the maps no longer name it, the keeper may drop all images of
+that run, as RDR-025 has it. If n is confirmed and the keeper
+acknowledges n+1, receiving n+2 cannot retire either n or n+1.
 The log may still confirm n+1 alone. This requires
 changing `Backups`, which currently replaces the previous image on
 receipt. Today's `BackupRecord` in `ownership.proto` contains only tick
 and height. Naming the set in the confirmation changes the log format.
+
+**How many unconfirmed images a keeper is sent.** A worker first chooses
+the keepers of its next image by the rule for a silent keeper in RDR-025,
+"How much a keeper holds". An image is unconfirmed here if it is newer
+than the last image of the worker's current run that the log has
+confirmed. For each keeper, count all unconfirmed images sent by this
+worker in its current run across all runs of that keeper. The threshold is
+configurable and defaults to four. In the first code it is fixed at four.
+It becomes configurable when a worker first runs the keepers. If every
+chosen keeper is below the threshold, send the new image.
+
+If any chosen keeper is at or above the threshold and a complete image
+awaits only the log, send nothing. Otherwise, when a chosen keeper is at
+or above the threshold, find the newest unconfirmed image naming exactly
+the chosen keepers. Resend that same image only to keepers that have not
+acknowledged it, whose acknowledging run has ended by the worker's own
+maps, or whose acknowledging run these maps do not know yet. An
+acknowledgement in a run that they do not know yet stands: the worker is
+behind the log then. The image goes again so that such a keeper is noticed
+if it falls silent. If no such image exists, send the new
+image. This allows a full keeper at most one additional image for each set
+of chosen keepers that it has no unconfirmed image with, a single keeper
+included, however often runs end. The threshold never permits dropping an
+acknowledged image. A keeper may refuse an image before acknowledging it
+if its maps do not yet know the owner's run.
 
 **First fixed-region real-time trial.** The pure transfer logic assumes
 one receiver per region, ordered application of the log and volatile
@@ -435,10 +488,10 @@ If X opens first, its run prevents the takeover. If X opens later, it
 must apply its opening entry and use the resulting directory before
 acting. Opening never restores a transferred region from the seed.
 If X opens between batches it keeps only the regions still assigned
-to it. If all were taken, a late X can still keep backups but has no
-regions to run in the fixed-region trial.
+to it. If all were taken, a late X can still keep backups. It has no
+region to run until a later takeover gives it one.
 
-The bounded check in `never-opened.md` (2697a9e0) explored both log
+The bounded check in `never-opened.md` (3c3007c5) explored both log
 orders without a fault in 224,812 distinct states. Reading the seed
 instead of the directory allowed two executors. Restoring transferred
 assignments on opening or omitting both run and epoch checks could
@@ -450,32 +503,57 @@ failures, multiple affected regions or entities, or loads.
 **Proposed takeover procedure.** The following steps apply to a failed
 run and require model checks.
 
-1. On applying the takeover, fence the failed run before reporting.
-   Fix the roster at the takeover log entry. Every region reports, even
-   if its report is empty, subject to the two exceptions in step 3.
-   Reconcile all inherited bases together as described below.
-   Bind each report to the takeover, reporter epoch and image used. Include
-   accepted handovers, full original payloads for unconfirmed arrivals,
-   creation IDs, stream prefixes and gaps. Include surviving buffers if
-   the design persists them. Discard fenced volatile buffers. Keep the
-   evidence needed to repeat reconciliation. If a reporter fails before
-   supplying its report, obtain equivalent evidence
-   from its successor or stop and identify what is missing. A timeout
-   cannot substitute for a negative report.
-2. Before running anything, collect the complete set. Suppress every
-   departed copy proved by reports, including a copy a pending creation
-   would produce. A returning entity needs a higher handover number.
-   Rebuild owed entries with the reported payloads until destination
-   confirmation. Retain each acceptance, even after death, until a
-   **confirmed source backup taken after departure no longer owes it**.
-   Install rejection evidence before forgetting. The rejected
-   unnumbered alternative below shows why the wait matters. Retain
-   the original payload until destination confirmation. Preserve creation
-   evidence and include the originating epoch
-   in strike IDs. Fence old traffic, reconcile streams as below and
-   recheck authority before activation. If interrupted, repeat using
-   the retained evidence under the current takeover decision.
-3. **Before the first confirmation.** Nothing runs, is created or is
+1. On applying the takeover, fence the failed run before reporting. Fix the roster at that log entry. For each recovering region, collect a report from every other region, even one with nothing to report. Apply the exceptions for a first confirmation and a load in step 3 and the stopped-region rule below separately to each recovery base. A recovering reporter may report from its restored base before it starts. It need not wait for reports of its own. A timeout never counts as an empty report.
+
+   In the first real-time node implementation, identify a report by world incarnation, reporting region and epoch, and recovering region and epoch. The latter epoch identifies the takeover or operator restart. For each part, check the authenticated sender, its run and the reporting epoch against the receiver’s applied directory. Accept it only for the recovery pending here at the named target epoch. Drop a part that fails any of these checks. Do not hold it until the directory catches up. The reporter repeats it. A part that passes these checks is kept even if the host has not yet restored the region. It counts once the region is restored. Even a host taking over its own earlier run needs a new region epoch.
+
+   After applying the takeover, the reporter freezes one report for that pair of regions and epochs. Repeat the frozen report on a wall-clock timer while both epochs hold and the directory still shows the recovery pending. Stop repeating when the reporter applies the recovering region’s arrival. The receiver ignores reports once it starts. The log fixes the image to restore. The report describes what the reporter knows when it first makes the report. What is owed anew from it has the state of that moment. If the reporter changes or removes the entity afterwards and is lost before a confirmed backup has that, the change is lost, and a removed entity comes back. It names no separate reporter image.
+
+   If split, freeze the division into parts as well. Each part names the report, its index and the part count. Count each index once and require all indices with one count. Never combine different reports. If the reporting region changes epoch before completion, discard the partial report and obtain a new one from its successor unless an exception applies. Keep the first complete report even if the reporter later changes epoch. It was made after the failed run was fenced. So the reporter's successor can have accepted nothing from that run that the report lacks, and what the successor lacks is owed to it again from the report. If the recovering region changes epoch or is stopped, discard all reports collected for it. Collect again once it has a new epoch. Keep them while a stop is only asked for. While evidence is missing, keep the region inactive and report what is missing. A region that needs the report of a stopped region that its base does not excuse waits until an operator restarts that region. A region that cannot report, because its named backup lacks it or one item of its report exceeds a message, holds every region that needs its report, also those taken over later. Running regions go on. Report which region each waiting region waits for, and name a region that cannot report as a fault. The first node implementation has no command that clears such a fault, so these regions can stay inactive for good. A way out for the operator is designed later. Limit the length of entity identifiers where an entity is taken in, so that every item of a report fits a message.
+
+   Include every accepted handover that the reporter still remembers. For each one that came from the failed region, say which of these holds when the report is made:
+
+   - **Confirmed.** A confirmed backup of the reporting region has the arrival. No state goes along. An entity that was handed on is always in this case, because it may go on only once its arrival is confirmed.
+   - **Here, not confirmed.** The entity is still in the reporting region under that handover number. Its state goes along as it stands there now. The reporter does not keep the payload that the entity came with.
+   - **Removed, not confirmed.** The entity was removed there, or came already dead, before a confirmed backup had its arrival. The report says so, without a state.
+   - **Missing.** None of these holds. The rules exclude it. The report names the handover without a state, so that the new host finds the fault.
+
+   Each report lists the entity ID and handover number of every remembered acceptance, regardless of source. Only arrivals from the recovering region need the details above. The first node implementation uses fresh entity IDs that must never be reused. It has no pending creation reservations or ordinal allocator to reconcile and sends no separate creation IDs. It sends no stream prefixes or gaps in reports. Restore received slots and gaps from the named base, fence old streams and reconcile by logical handover. Discard fenced volatile buffers. Where pending creations, persistent buffers or strict streams exist, retain the corresponding creation IDs, allocator state, surviving buffers, image bindings, prefixes and gaps needed to repeat reconciliation as specified below.
+
+2. For each region with a kept base, restore its exact confirmed image and collect every report required for that region. In the first numbered real-time trial, the joint inventory described under **Recovery bases** consists, for that region, of its restored image and the complete reports from all other regions that owe it one. Check all of that evidence together before starting the region. It need not wait for the other regions to start. This changes neither the single log entry that fences the failed run nor the evidence required for any other region. If a named backup lacks the region, report the region and backup as a fault and leave the region inactive. Never substitute an empty region.
+
+   Look at all reports before changing anything. If one names a missing entity, and the image does not owe that handover, the region does not start. The new host reports the handover and the reporter as a fault. Otherwise rebuild what the region owes, by handover:
+
+   - **Confirmed:** nothing is owed. If the image still owes it, that entry is settled.
+   - **Not confirmed, and the image still owes it:** the entry stays owed with its own payload, whatever the report says of the entity's state or removal.
+   - **Here, and the image does not owe it:** it is owed with the reported state.
+   - **Removed, and the image does not owe it:** the removal is owed. The destination takes it as an arrival that is already dead, and the entity does not return.
+
+   Each entry is owed until a confirmed backup of the destination has the arrival.
+
+   Check for contradictions across the complete set before applying any change. On a fault leave the restored state untouched and the region inactive. Suppress every departed copy proved by the reports, including one a pending creation would produce. Compare each restored resident with all reported acceptances of that entity. A higher handover number suppresses the older resident, even if the acceptance was from another region. With correct peers the report of the region that got it from this one already shows this; the others are a second guard. A returning entity needs a higher handover number.
+
+   Retain each acceptance, even after death, until a **confirmed source backup taken after departure no longer owes it**. Install rejection evidence before forgetting. The rejected unnumbered alternative below shows why the wait matters. At the source, retain the original payload of each existing obligation until destination confirmation. For a reconstructed obligation retain the state or removal established above. Preserve creation evidence where creations are scheduled. Where strikes have IDs, include the originating epoch in them. The first node implementation has no strike IDs.
+
+   Fence old traffic. For the first real-time node implementation, number outgoing slots anew from one per destination in the new epoch, starting with surviving obligations. Preserve their logical handover identities. Reconcile streams as below and recheck authority and lease before activation. If interrupted, repeat using retained evidence under the current takeover decision.
+3. **When a region's backup counts as confirmed.** If the log records the
+   confirmation of a backup and the regions in it in separate entries, a
+   region's backup counts as confirmed only once both have been applied:
+   the confirmation, and the entry that says that the region is in that
+   backup (the region's arrival). This holds for the first confirmation
+   of a region, for its base, and for who owes no report. It holds as
+   well where an entity's arrival in the region has to be confirmed:
+   before its sender may forget it, and before it may cross again. While
+   a region still waits, the confirmation alone changes none of this. It
+   is no new condition for running a region that was taken over with a
+   kept backup. Once its host has the copy and the reports and the other
+   conditions for running hold, that region may run and accept entities
+   before its own arrival. Until that arrival the senders keep what they
+   sent, because if the host fails before it, the region starts from the
+   kept backup again. Births, deaths and other changes in the region
+   itself since the kept backup are then lost, as after any crash.
+
+   **Before the first confirmation.** Nothing runs, is created or is
    accepted in a region until its host has applied the log confirmation
    of a backup containing that region. If the directory at takeover
    proves that the region has never had a confirmed or inherited base,
@@ -690,8 +768,18 @@ the original obligations and reports or stop.
 ordered pair and current sender epoch, the sender supplies the count
 allocated and exact set still owed from one confirmed backup. Bind both
 to its image and confirmation entry. The receiver waits until it applies
-that entry. Reject stale epochs and older summaries. Mark every slot
-through that count closed except those still owed. Merge monotonically.
+that entry. Reject stale epochs. A summary of an earlier confirmed backup
+counts like one of the last, if the sending node made both in the same run
+and under the same epoch of the sending region: as long as entity IDs are
+never used again, what it says is done stays done in every later one. Of
+the summaries that wait for their entry keep the first for each ordered
+pair and sending node, not the newest. Otherwise a receiver that stays
+behind the log settles nothing, or one node's summary keeps out those of
+another. A waiting summary has no effect. Drop it when its epoch or its
+run ends. No other summary undoes what one has settled or closed.
+
+Mark every slot through that count closed except those still owed.
+Merge monotonically.
 An exception never reopens an installed or closed slot. This closes
 unused numbers without pretending an input was installed.
 
@@ -959,6 +1047,9 @@ Keepers protect a worker's running state.
    a single region. Refuse an invalid holder set, a stopped region,
    a missing host run or a takeover still awaiting the new host's
    confirmed image. This last condition is stricter than the cut model.
+
+   **Lost region, direction decided 2027-01-01.** A future save may record a stopped region as lost and omit its state when nobody has its base. Until the design specifies who may declare permanent loss, how to handle outstanding deliveries to that region and what a load restores, a stopped region still prevents a save. Neither a timeout nor a Stop establishes permanent loss.
+
 2. Each host freezes its part or refuses while applying the mark.
    Persist and retry the same part to both holders. Bind it to the
    incarnation, mark, assignments, epochs and original host run.
@@ -1079,14 +1170,7 @@ identifiers have no time order. Report unreachable nodes, missing or
 gapped lists, conflicting results and complete marks without usable
 files. Never describe a partial scan as establishing the latest save.
 
-**Operator choice.** Today `prepare` warns about a newer save. The
-proposal requires an explicit older mark recorded in the plan for
-historical recovery or fallback when a newer complete mark lacks files.
-RDR-025 at `35eb2bb18` extends this to scans that cannot exclude a
-newer mark. Require an explicit choice for an unreachable node, a gap
-after the newest candidate or an unlisted folder, even if every listed
-node replies. Report missing roster members too.
-That change to refusal by default needs owner review. Restart remains operator-controlled. Handling lost lists,
+**Operator choice, decided 2027-01-01.** On the path through the log, `prepare` still warns about a newer save. The decision is to refuse by default if a newer complete save exists or discovery cannot exclude one. This includes an unreachable potential holder, a gap in a node’s list after the newest candidate or an unlisted save folder. Report missing roster members even if every listed node replies. To proceed with an older save, the operator must name the verified mark in the restart plan. This includes fallback when files of a newer complete mark are missing. An explicit choice cannot waive verification or resolve conflicting evidence. This change is not yet implemented. Restart remains operator-controlled. Handling lost lists,
 bounding their growth and proving roster completeness after changes
 of membership remain open. Report exhausted space and keep undecided
 files. A newer log entry alone cannot authorize their removal.
@@ -1556,8 +1640,7 @@ loads, verify that takeover during filling restores the saved state
 and that the log order determines which reports are required.
 If a required base is missing, block dependent recovery and follow the
 search and Stop procedure in step 3. No destructive remedy is authorized.
-Resolve permanent loss policy before implementing any such remedy. Keep the operator choice
-on older saves open until the owner rules on it.
+Before implementing any such remedy, specify the permanent loss declaration and the treatment of outstanding deliveries and verify recovery from the resulting save. Apply the operator choice above to older saves.
 
 Node integration requires the matching recovery rules in RDR-025. The separate
 machine crossing test remains a merge requirement. Enable distributed
@@ -1612,3 +1695,6 @@ in place before extending the deployment.
   require tests on both sides of the last region's fill.
 - 2026-12-31 UTC. Allow an operator to request takeover of seeded
   regions whose assigned node has never opened a run.
+- 2027-01-01 UTC. Keep the keeper identities fixed for each image.
+  Require a fresh acknowledgement after a keeper restarts and count
+  outstanding images across keeper runs.

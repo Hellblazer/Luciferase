@@ -35,8 +35,11 @@ final class Directory {
     record Base(ImageName image, Map<Integer, Long> keepers, long epoch) {
     }
 
-    /** @param without the regions that had no confirmed backup when this one was given to its host */
-    private record Region(int host, long epoch, Base base, boolean stopped, Set<Integer> without) {
+    /**
+     * @param run     the run in which the host got it. A later run of the same node does not have it
+     * @param without the regions that had no confirmed backup when this one was given to its host
+     */
+    private record Region(int host, long run, long epoch, Base base, boolean stopped, Set<Integer> without) {
     }
 
     private final UUID                    world;
@@ -59,7 +62,7 @@ final class Directory {
         this.world = world;
         this.keep = keep;
         this.nodes = Set.copyOf(nodes);
-        hosts.forEach((region, host) -> regions.put(region, new Region(host, 0, null, false, Set.of())));
+        hosts.forEach((region, host) -> regions.put(region, new Region(host, 0, 0, null, false, Set.of())));
     }
 
     /** False if the entry is refused. Then nothing has changed, but that a request for a stop is decided. */
@@ -93,7 +96,7 @@ final class Directory {
     }
 
     private boolean comeBack(ComeBack b) {
-        if (!nodes.contains(b.node()) || b.run() != run(b.node()) + 1 || !regionsOf(b.node()).isEmpty()) {
+        if (!nodes.contains(b.node()) || b.run() != run(b.node()) + 1) {
             return false;
         }
         runs.put(b.node(), b.run());
@@ -118,7 +121,7 @@ final class Directory {
         var covered = new TreeSet<Integer>();
         c.epochs().forEach((region, epoch) -> {
             var r = regions.get(region);
-            if (r != null && !r.stopped && r.host == node && r.epoch == epoch) {
+            if (r != null && !r.stopped && r.host == node && r.run == run(node) && r.epoch == epoch) {
                 covered.add(region);
             }
         });
@@ -132,8 +135,8 @@ final class Directory {
         }
         for (var region : covered) {
             var r = regions.get(region);
-            regions.put(region, new Region(r.host, r.epoch, new Base(c.image(), Map.copyOf(c.keepers()), r.epoch), false,
-                                           r.without));
+            regions.put(region, new Region(r.host, r.run, r.epoch, new Base(c.image(), Map.copyOf(c.keepers()), r.epoch),
+                                           false, r.without));
         }
         confirmed.put(c.image().node(), c.image());
         return true;
@@ -141,22 +144,25 @@ final class Directory {
 
     /**
      * The log knows which backup of a region is confirmed. Whether anybody still has it, the new host finds out. If not, it asks
-     * for a stop. A region that never had one begins empty with its new host, because nothing ran there.
+     * for a stop. A region that never had one begins empty with its new host, because nothing ran there. A node that is back may
+     * get what its earlier run had. It has nothing of it, so it starts from the backup like any other.
      */
     private boolean takeOver(TakeOver t) {
-        var lost = regionsOf(t.dead());
-        if (t.run() != run(t.dead()) || lost.isEmpty() || !lost.equals(t.hosts().keySet())) {
+        var lost = regionsOf(t.dead(), t.run());
+        if (t.run() > run(t.dead()) || lost.isEmpty() || !lost.equals(t.hosts().keySet())) {
             return false;
         }
         for (var e : t.hosts().entrySet()) {
             var host = e.getValue();
-            if (!open(host) || host == t.dead()) {
+            if (!open(host) || host == t.dead() && t.run() == run(host)) {
                 return false;
             }
         }
         var without = withoutBackup();
-        t.hosts().forEach((region, host) -> regions.compute(region, (k, r) -> new Region(host, r.epoch + 1, r.base, false, without)));
-        ended.add(t.dead());
+        t.hosts().forEach((region, host) -> regions.compute(region, (k, r) -> new Region(host, run(host), r.epoch + 1, r.base, false, without)));
+        if (t.run() == run(t.dead())) {
+            ended.add(t.dead());
+        }
         return true;
     }
 
@@ -191,10 +197,10 @@ final class Directory {
             return false;
         }
         var r = regions.get(s.region());
-        if (r == null || r.host != s.host() || r.epoch != s.epoch() || !lost(s.region(), s.answered()) || !r.base.image.equals(s.base())) {
+        if (r == null || r.host != s.host() || r.run != s.run() || r.epoch != s.epoch() || !lost(s.region(), s.answered()) || !r.base.image.equals(s.base())) {
             return false;
         }
-        regions.put(s.region(), new Region(r.host, r.epoch, r.base, true, r.without));
+        regions.put(s.region(), new Region(r.host, r.run, r.epoch, r.base, true, r.without));
         return true;
     }
 
@@ -203,7 +209,7 @@ final class Directory {
         if (r == null || !r.stopped || r.epoch != s.epoch() || !r.base.image.equals(s.base()) || !open(s.host())) {
             return false;
         }
-        regions.put(s.region(), new Region(s.host(), r.epoch + 1, r.base, false, withoutBackup()));
+        regions.put(s.region(), new Region(s.host(), run(s.host()), r.epoch + 1, r.base, false, withoutBackup()));
         return true;
     }
 
@@ -212,11 +218,29 @@ final class Directory {
         return regions.get(region).without.contains(other);
     }
 
-    /** Without those that are stopped. */
+    /** Those that the node has in its present run. */
     Set<Integer> regionsOf(int node) {
+        return regionsOf(node, run(node));
+    }
+
+    /** The earlier runs of the node whose regions nobody has taken over yet. */
+    Set<Long> runsToTakeOver(int node) {
+        var of = new TreeSet<Long>();
+        regions.values().stream().filter(r -> r.host == node && !r.stopped && r.run < run(node)).forEach(r -> of.add(r.run));
+        return of;
+    }
+
+    /** The log knows of no end of the run in which its host got the region. */
+    boolean hostIsOpen(int region) {
+        var r = regions.get(region);
+        return open(r.host) && r.run == run(r.host);
+    }
+
+    /** Without those that are stopped. */
+    Set<Integer> regionsOf(int node, long run) {
         var of = new TreeSet<Integer>();
         regions.forEach((region, r) -> {
-            if (r.host == node && !r.stopped) {
+            if (r.host == node && r.run == run && !r.stopped) {
                 of.add(region);
             }
         });
@@ -266,6 +290,11 @@ final class Directory {
     boolean mayStillBeConfirmed(ImageName image) {
         var last = confirmed.get(image.node());
         return image.run() >= run(image.node()) && (last == null || last.run() < image.run() || last.number() < image.number());
+    }
+
+    /** The log has come to the end of the run that made the backup. */
+    boolean isOver(ImageName image) {
+        return image.run() < run(image.node()) || image.run() == run(image.node()) && !open(image.node());
     }
 
     /** It was taken over, and its new host has no confirmed backup of it yet. */

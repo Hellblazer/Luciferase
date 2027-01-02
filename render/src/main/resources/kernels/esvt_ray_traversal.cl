@@ -908,6 +908,11 @@ __kernel void traverseESVT(
         float scaleExp2 = 1.0f;
         // front-to-back: sorted position (index into the sorted visit order per level)
         int sortedPos = 0;
+        // The packed visit order of the level sortedPos is a position in. Read it from the stack at a pop, with the rest
+        // of the state. Most of the builds tried that read it later, in the RESUME branch or at the top of the loop,
+        // answered some rays wrongly on an Apple M5 Pro (macOS 27.0.1), clustered in blocks of 32 consecutive work items.
+        // Why is not known (Luciferase-8znoq.73).
+        int packedOrder = 0;
         int iter = 0;
 
         // Track best hit (using float flag to avoid conditional crash)
@@ -932,6 +937,7 @@ __kernel void traverseESVT(
                 parentType = stack[scale].parentType;
                 entryFace = stack[scale].entryFace;
                 sortedPos = stack[scale].siblingPos;  // Resume from saved sorted position
+                packedOrder = stack[scale].sortedOrder;
                 pv0 = stack[scale].v0;
                 pv1 = stack[scale].v1;
                 pv2 = stack[scale].v2;
@@ -994,7 +1000,7 @@ __kernel void traverseESVT(
 
                 int childCount = nCandidates;
                 // Pack sorted childIdx order: count in bits 27-24, 3-bit slots at bits 23-0
-                int packedOrder = (childCount & 0xF) << 24;
+                packedOrder = (childCount & 0xF) << 24;
                 for (int i = 0; i < childCount; i++) {
                     packedOrder |= (candidateIdx[i] & 0x7) << (21 - i * 3);
                 }
@@ -1104,7 +1110,6 @@ __kernel void traverseESVT(
 
             } else {
                 // ----- RESUME: popped back to this node; continue sorted-order visit -----
-                int packedOrder = stack[scale].sortedOrder;
                 int childCount = (packedOrder >> 24) & 0xF;
 
                 for (int si = sortedPos; si < childCount; si++) {
@@ -1227,6 +1232,7 @@ __kernel void traverseESVT(
                 parentType = stack[scale].parentType;
                 entryFace = stack[scale].entryFace;
                 sortedPos = stack[scale].siblingPos;  // Resume from saved sorted position
+                packedOrder = stack[scale].sortedOrder;
                 pv0 = stack[scale].v0;
                 pv1 = stack[scale].v1;
                 pv2 = stack[scale].v2;
